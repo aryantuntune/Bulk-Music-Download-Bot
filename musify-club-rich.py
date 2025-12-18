@@ -416,7 +416,7 @@ def get_page_soup(url, data, debug, socks_proxy, socks_port, timeout, event):
     return page_soup
 
 
-def prepare_album_dir(page_content, base_path, debug, alt_dir_fmt):
+def prepare_album_dir(page_soup, page_content, base_path, debug, alt_dir_fmt, artist_override=None):
     # get album infos from html page content
     artist = ""
     title = ""
@@ -428,28 +428,37 @@ def prepare_album_dir(page_content, base_path, debug, alt_dir_fmt):
     color_message("", ok_color)
 
     # find artist name
-    artist_info_re = re.compile(
-        '(?:\s)*<i (?:.*?)title="Исполнитель"(?:.*?)(?:\s)*></i>\r?\n?'
-        '(?:\r?\n?)*'
-        '(?:\s)*<a (?:.+?)>\r?\n?'
-        '(?:\r?\n?)*'
-        '(?:\s)*<meta (?:.+?)itemprop="url"(?:.*?)(?:\s)*/?>\r?\n?'
-        '(?:\r?\n?)*'
-        '(?:\s)*<meta (?:.+?)itemprop="name"(?:.*?)(?:\s)*/?>\r?\n?'
-        '(?:\r?\n?)*'
-        '(?:\s)*(.+?)\r?\n?'
-        '(?:\r?\n?)*'
-        '(?:\s)*(</meta>)*\r?\n?'
-        '(?:\s)*</a>'
-    )
-    artist_info = artist_info_re.search(page_content)
-
-    if not artist_info:
-        color_message("Unable to get ARTIST NAME. Using -Unknown-", warning_color)
-        #artist = input("Unable to get ARTIST NAME. Please enter here: ")
-        artist = "Unknown"
+    # find artist name
+    if artist_override:
+        artist = artist_override
     else:
-        artist = artist_info.group(1)
+        artist_tag = page_soup.find("a", itemprop="byArtist")
+        if artist_tag:
+            artist = artist_tag.get_text(strip=True)
+        else:
+            # Fallback to regex
+            artist_info_re = re.compile(
+                '(?:\s)*<i (?:.*?)title="(?:Исполнитель|Artist)"(?:.*?)(?:\s)*></i>\r?\n?'
+                '(?:\r?\n?)*'
+                '(?:\s)*<a (?:.+?)>\r?\n?'
+                '(?:\r?\n?)*'
+                '(?:\s)*<meta (?:.+?)itemprop="url"(?:.*?)(?:\s)*/?>\r?\n?'
+                '(?:\r?\n?)*'
+                '(?:\s)*<meta (?:.+?)itemprop="name"(?:.*?)(?:\s)*/?>\r?\n?'
+                '(?:\r?\n?)*'
+                '(?:\s)*(.+?)\r?\n?'
+                '(?:\r?\n?)*'
+                '(?:\s)*(</meta>)*\r?\n?'
+                '(?:\s)*</a>'
+            )
+            artist_info = artist_info_re.search(page_content)
+
+            if not artist_info:
+                color_message("Unable to get ARTIST NAME. Using -Unknown-", warning_color)
+                #artist = input("Unable to get ARTIST NAME. Please enter here: ")
+                artist = "Unknown"
+            else:
+                artist = artist_info.group(1)
 
     # find album name
     title_info_re = re.compile(
@@ -486,7 +495,7 @@ def prepare_album_dir(page_content, base_path, debug, alt_dir_fmt):
     layout["left"].update(Panel(infos_table))
 
     # prepare album's directory
-    if (alt_dir_fmt is None):
+    if not alt_dir_fmt:
         if year:
             album_dir = artist + " - " + title + " (" + year + ")"
         else:
@@ -777,7 +786,7 @@ def download_song(num_and_url, track_name, debug, socks_proxy, socks_port, timeo
             pause_between_retries()
             pass
 
-def download_album(url, base_path, debug, socks_proxy, socks_port, timeout, nb_conn, event, alt_dir_fmt):
+def download_album(url, base_path, debug, socks_proxy, socks_port, timeout, nb_conn, event, alt_dir_fmt, artist_override=None):
     reset_errors()
     reset_progress()
 
@@ -791,7 +800,7 @@ def download_album(url, base_path, debug, socks_proxy, socks_port, timeout, nb_c
     # We need to convert them back with html.unescape.
     page_content = html.unescape(page_content)
 
-    album_dir = prepare_album_dir(page_content, base_path, debug, alt_dir_fmt)
+    album_dir = prepare_album_dir(page_soup, page_content, base_path, debug, alt_dir_fmt, artist_override)
 
     os.chdir(album_dir)
 
@@ -810,32 +819,48 @@ def download_album(url, base_path, debug, socks_proxy, socks_port, timeout, nb_c
     songs_links = []
     absent_track_flag = 0
 
-    for div_link in page_soup.find_all("div", title=re.compile("^Слушать.*")):
-        # search track number and link
-        # <div class="playlist__control play" data-position="1" data-title="Rammstein - Engel" data-url="/track/play/10442917/rammstein-engel.mp3" id="play_10442917" title="Слушать Rammstein - Engel">
-        tracknum = 0
-        link_href = ""
+    tracks = page_soup.select('div.playlist__item')
+    print(f"DEBUG: Processing {url}")
+    # Local variable 'artist' might not be available here, it's inside prepare_album_dir which returns album_dir string.
+    # But we can verify tracks count.
+    print(f"DEBUG: Tracks Found: {len(tracks)}")
 
-        #color_message("track: %s" % (div_link), warning_color)
-        tracknum_infos_re = re.compile(
-            '<div (?:.*?)data-position="(\d+)"(?:.*?) data-title="(.+)" data-url="(.+\.mp3)"',
-            re.I,
-        )
-
-        tracknum_infos = tracknum_infos_re.search(str(div_link))
+    # for div_link in page_soup.find_all("div", title=re.compile("^Слушать.*")):
+    # for div_link in page_soup.find_all("div", title=re.compile("^Слушать.*")):
+    for div_link in tracks:
+        play_control = div_link.find("div", class_="playlist__control")
+        if not play_control:
+             continue
         
-        if tracknum_infos:
-            tracknum = tracknum_infos.group(1)
+        tracknum = play_control.get("data-position")
+        cur_track_title = play_control.get("data-title")
+        link_href = play_control.get("data-play-url")
+        if not link_href:
+             link_href = play_control.get("data-url")
+        
+        if tracknum and cur_track_title and link_href:
             tracknum = str(tracknum).zfill(2)
-            link_href = tracknum_infos.group(3)
-            track_title=tracknum_infos.group(2)
-            track_title=track_title[track_title.find("-")+2:]+link_href[link_href.find("."):]
+            
+            # Replicate original title processing logic: strip Artist prefix if present
+            # data-title is usually "Artist - Title"
+            if " - " in cur_track_title:
+                track_title = cur_track_title.split(" - ", 1)[1]
+            else:
+                track_title = cur_track_title
+            
+            # Append extension from link_href
+            if "." in link_href:
+                ext = link_href[link_href.rfind("."):]
+                track_title += ext
+            
             track_title = track_title.replace("/","_")
+            
             if debug:
-                color_message("** Got number %s for %s **" % (tracknum, link_href), warning_color)            
+                color_message("** Got number %s for %s **" % (tracknum, link_href), warning_color) 
         else:
             if debug:
-                color_message("** Unable to get track number for %s **" % (link_href), warning_color)
+                color_message("** Unable to get track info **", warning_color)
+            continue
 
         # prepend base url if necessary
         if re.match(r"^/", link_href):
@@ -913,7 +938,7 @@ def download_album(url, base_path, debug, socks_proxy, socks_port, timeout, nb_c
     layout["left"].update(Panel(infos_table))
 
 
-def download_artist(url, base_path, debug, socks_proxy, socks_port, timeout, nb_conn, event):
+def download_artist(url, base_path, debug, socks_proxy, socks_port, timeout, nb_conn, event, alt_dir_fmt):
     page_soup = get_page_soup(url, str.encode(""), debug, socks_proxy, socks_port, timeout, event)
     if not page_soup:
         if debug:
@@ -923,6 +948,12 @@ def download_artist(url, base_path, debug, socks_proxy, socks_port, timeout, nb_
     color_message("** Warning: we are going to download all albums from this artist! **", 
         warning_color)
 
+    colors = ["white", "red", "green", "yellow", "blue", "magenta", "cyan"]
+    artist_name = None
+    h1_tag = page_soup.find("h1")
+    if h1_tag:
+        artist_name = h1_tag.get_text(strip=True)
+    
     albums_links = []
     for link in page_soup.find_all("a", href=True):
         if re.search(r"/release/.*", link["href"]):
@@ -932,7 +963,7 @@ def download_artist(url, base_path, debug, socks_proxy, socks_port, timeout, nb_
 
     for album_link in albums_links:
         download_album(
-            get_base_url(url, debug) + album_link, base_path, debug, socks_proxy, socks_port, timeout, nb_conn, event
+            get_base_url(url, debug) + album_link, base_path, debug, socks_proxy, socks_port, timeout, nb_conn, event, alt_dir_fmt, artist_override=artist_name
         )
         if event.is_set():
             # color_message("** download_artist: IS SET", error_color)
@@ -1012,7 +1043,7 @@ def main():
                 # modification and access of "global" variables do not work correctly under Windows 
                 # with multiprocessing, so I have to pass all these parameters to these functions...
                 if re.search(r"/artist/.*", args.url, re.IGNORECASE):
-                    download_artist(args.url, args.path, debug, socks_proxy, socks_port, timeout, nb_conn, event)
+                    download_artist(args.url, args.path, debug, socks_proxy, socks_port, timeout, nb_conn, event, args.artist_directory)
                 elif re.search(r"/release/.*", args.url, re.IGNORECASE):
                     download_album(args.url, args.path, debug, socks_proxy, socks_port, timeout, nb_conn, event, args.artist_directory)
                 else:
@@ -1022,7 +1053,7 @@ def main():
                     )
         else:
             if re.search(r"/artist/.*", args.url, re.IGNORECASE):
-                download_artist(args.url, args.path, debug, socks_proxy, socks_port, timeout, nb_conn, event)
+                download_artist(args.url, args.path, debug, socks_proxy, socks_port, timeout, nb_conn, event, args.artist_directory)
             elif re.search(r"/release/.*", args.url, re.IGNORECASE):
                 download_album(args.url, args.path, debug, socks_proxy, socks_port, timeout, nb_conn, event, args.artist_directory)
             else:

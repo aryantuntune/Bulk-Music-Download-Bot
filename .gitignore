@@ -1,0 +1,19 @@
+
+# Downloaded content
+*.mp3
+*.jpg
+*.png
+Lata Mangeshkar/
+Kishore Kumar/
+Unknown/
+
+# Temporary debug files
+page_source.html
+album_page.html
+test_bs4.py
+test_regex.py
+
+# System/IDE
+__pycache__/
+.vscode/
+.idea/
